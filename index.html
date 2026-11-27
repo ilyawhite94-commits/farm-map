@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Фермеры рядом</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#f6f4ec;--card:#fff;--tx:#1f2a1c;--mut:#667362;--ac:#2f7d32;--ac2:#e8f3e6;--bd:#dfe3d6}
+@media (prefers-color-scheme:dark){:root{--bg:#151a14;--card:#1e251c;--tx:#e8eee4;--mut:#9aa795;--ac:#6fcf73;--ac2:#243322;--bd:#2f3a2c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.w{max-width:1100px;margin:0 auto;padding:14px}
+h1{font-size:1.5rem;margin:0}h2{font-size:1.1rem;margin:0 0 8px}
+.m{color:var(--mut);font-size:.9rem}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:14px}
+#map{height:50vh;min-height:300px;border-radius:12px;border:1px solid var(--bd)}
+label{display:block;font-size:.85rem;color:var(--mut);margin:10px 0 3px}
+input,textarea,select{width:100%;font:inherit;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--tx)}
+button{font:inherit;padding:9px 14px;border:0;border-radius:8px;background:var(--ac);color:#fff;cursor:pointer;margin-top:10px}
+@media (prefers-color-scheme:dark){button{color:#10200f}}
+button.g{background:transparent;color:var(--tx);border:1px solid var(--bd)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:760px){.cols{grid-template-columns:1fr}}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+.top button{margin:0}
+.gate{display:flex;gap:12px;flex-wrap:wrap}
+.gate button{flex:1;min-width:200px;padding:26px 14px;font-size:1.2rem}
+.f{padding:9px 0;border-top:1px solid var(--bd);cursor:pointer}
+.box{background:var(--ac2);border-radius:10px;padding:10px;margin-top:10px}
+.warn{background:#fff4d6;color:#5c4200;padding:8px 12px;border-radius:8px;font-size:.9rem;margin-bottom:12px}
+.r{display:flex;justify-content:space-between;gap:8px;padding:4px 0}
+#msg{margin-top:8px;font-size:.9rem}
+.flt{display:flex;gap:8px;flex-wrap:wrap}.flt>*{flex:1;min-width:150px}.th{display:flex;gap:6px;flex-wrap:wrap}.th img{width:72px;height:72px;object-fit:cover;border-radius:8px}
+</style>
+</head>
+<body>
+<div class="w">
+<div class="top"><h1>🌾 Фермеры рядом</h1><div><span id="who" class="m"></span> <button class="g" id="sw" hidden>Сменить роль</button></div></div>
+<div id="demo" class="warn" hidden>Демо-режим: база не подключена, всё хранится только в вашем браузере, а вход фермера не проверяет почту. Как подключить общую базу, написано в начале скрипта.</div>
+
+<div id="gate" class="card" hidden><h2>Кто вы?</h2>
+<div class="gate"><button data-role="farmer">🌾 Я фермер</button><button data-role="buyer" class="g">🛒 Я покупатель</button></div></div>
+
+<div id="app" hidden>
+<div class="card"><div class="flt"><input id="q" placeholder="Поиск: картофель, мёд, город…"><select id="pf"><option value="">Все продукты</option></select><select id="sf"><option value="">Любой сезон</option><option>Зима</option><option>Весна</option><option>Лето</option><option>Осень</option></select></div><div id="map" style="margin-top:10px"></div></div>
+<div class="cols">
+<div class="card"><h2>Фермы</h2><div id="list" class="m">Загрузка…</div></div>
+<div class="card" id="right"></div>
+</div></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+/* ===== ОБЩАЯ БАЗА (Supabase). В SQL Editor выполните:
+create table farms(id bigint generated always as identity primary key, created_at timestamptz default now(), owner uuid default auth.uid(),
+ name text not null, grows text, products jsonb default '[]', photos jsonb default '[]', address text, phone text, email text, lat double precision, lng double precision);
+create table purchases(id bigint generated always as identity primary key, created_at timestamptz default now(), place text, place_key text, creator text);
+create table orders(id bigint generated always as identity primary key, created_at timestamptz default now(), purchase_id bigint, buyer text, farm_id bigint, farm text, product text, qty int, price int);
+alter table farms enable row level security; alter table purchases enable row level security; alter table orders enable row level security;
+create policy r1 on farms for select using (true); create policy w1 on farms for insert with check (auth.uid() is not null);
+create policy r2 on purchases for select using (true); create policy w2 on purchases for insert with check (true);
+create policy r3 on orders for select using (true); create policy w3 on orders for insert with check (true);
+create table reviews(id bigint generated always as identity primary key, created_at timestamptz default now(), farm_id bigint, author text, rating int, text text);
+alter table reviews enable row level security; create policy r4 on reviews for select using (true); create policy w4 on reviews for insert with check (true);
+create policy u1 on farms for update using (owner=auth.uid());
+insert into storage.buckets(id,name,public) values('farm-photos','farm-photos',true);
+create policy ph on storage.objects for insert to authenticated with check (bucket_id='farm-photos');
+Затем: Authentication → URL Configuration → Site URL = адрес, где лежит сайт (https; с файла вход по ссылке не работает).
+Вставьте ниже Project URL и publishable key (sb_publishable_…), секретный ключ не вставлять. Пока пусто, работает демо-режим. */
+var SB_URL='https://hfkzglexqxperkezanmt.supabase.co',SB_KEY='sb_publishable_MzTOpqRf7FU1cxown0lReg_Jl0iRWNc',BAG=10,KAMAZ=10000,SEAS=['Зима','Весна','Лето','Осень'];
+var remote=!!(SB_URL&&SB_KEY),F=[],P=[],O=[],R=[],pin=null,markers=[],joining=false,reviewing=false,role,me,tok,demoUser;
+function $(i){return document.getElementById(i)}
+function ls(k,v){try{if(v===undefined)return JSON.parse(localStorage.getItem('fm_'+k));localStorage.setItem('fm_'+k,JSON.stringify(v))}catch(e){}return null}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function pk(s){return String(s).trim().toLowerCase().replace(/\s+/g,' ')}
+role=ls('role');me=ls('me');demoUser=ls('demo');tok=ls('tok');
+var hm=location.hash.match(/access_token=([^&]+)/);
+if(hm){try{var pl=JSON.parse(atob(hm[1].split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));tok={t:hm[1],id:pl.sub,email:pl.email,exp:pl.exp};ls('tok',tok);role='farmer';ls('role',role);history.replaceState(null,'',location.pathname)}catch(e){}}
+if(tok&&tok.exp*1000<Date.now())tok=null;
+function user(){return remote?(tok?{id:tok.id,email:tok.email}:null):demoUser}
+function H(){var h={apikey:SB_KEY,'Content-Type':'application/json',Prefer:'return=minimal'};if(tok)h.Authorization='Bearer '+tok.t;return h}
+function dbGet(t){if(remote)return fetch(SB_URL+'/rest/v1/'+t+'?select=*&order=created_at.desc&limit=2000',{headers:H()}).then(function(r){return r.json()}).then(function(d){return Array.isArray(d)?d:[]}).catch(function(){return []});return Promise.resolve(ls('db_'+t)||[])}
+function dbAdd(t,row){if(remote)return fetch(SB_URL+'/rest/v1/'+t,{method:'POST',headers:H(),body:JSON.stringify(row)}).then(function(r){if(!r.ok)throw 0});var a=ls('db_'+t)||[];row.id=Date.now()+Math.floor(Math.random()*1000);row.created_at=new Date().toISOString();a.unshift(row);ls('db_'+t,a);return Promise.resolve()}
+
+function dbPatch(t,id,o){if(remote)return fetch(SB_URL+'/rest/v1/'+t+'?id=eq.'+id,{method:'PATCH',headers:H(),body:JSON.stringify(o)}).then(function(r){if(!r.ok)throw 0});var a=ls('db_'+t)||[];a.forEach(function(x){if(String(x.id)===String(id))for(var k in o)x[k]=o[k]});ls('db_'+t,a);return Promise.resolve()}
+function shrink(file){return new Promise(function(ok,no){var r=new FileReader();r.onload=function(){var im=new Image();im.onload=function(){var k=Math.min(1,700/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);ok(c.toDataURL('image/jpeg',.75))};im.onerror=no;im.src=r.result};r.onerror=no;r.readAsDataURL(file)})}
+function rat(f){var a=R.filter(function(x){return String(x.farm_id)===String(f.id)}),t=0;a.forEach(function(x){t+=x.rating});return {n:a.length,avg:a.length?(t/a.length).toFixed(1):0,a:a}}
+function extra(f){var ph=(f.photos||[]).slice(0,6).map(function(x){return '<img src="'+esc(x.u)+'" style="width:64px;height:64px;object-fit:cover;border-radius:6px;margin:2px">'}).join(''),r=rat(f);return (ph?'<div>'+ph+'</div>':'')+(r.n?'<br>⭐ '+r.avg+' ('+r.n+')'+r.a.slice(0,2).map(function(x){return '<br><i>'+esc(x.author)+': '+esc(x.text)+'</i>'}).join(''):'')}
+function fillPf(){var u={},v=$('pf').value;F.forEach(function(f){(f.products||[]).forEach(function(p){u[p.n]=1})});$('pf').innerHTML='<option value="">Все продукты</option>'+Object.keys(u).sort().map(function(n){return '<option>'+esc(n)+'</option>'}).join('');$('pf').value=v}
+function photoHtml(f){var ph=f.photos||[];function sec(c){return '<div class="th">'+ph.filter(function(x){return x.c===c}).map(function(x){return '<img src="'+esc(x.u)+'" alt="">'}).join('')+'</div>'}return '<h3 class="m" style="margin:8px 0 4px">Фото фермы</h3>'+sec('farm')+'<h3 class="m" style="margin:8px 0 4px">Фото продуктов</h3>'+sec('product')+'<label for="pc">Раздел</label><select id="pc"><option value="farm">Ферма</option><option value="product">Продукты</option></select><label for="pfile">Фото</label><input id="pfile" type="file" accept="image/*"><button data-act="ph">Загрузить фото</button><div id="msg"></div>'}
+function revHtml(){if(!reviewing)return '<hr style="border:0;border-top:1px solid var(--bd);margin:14px 0 4px"><button class="g" data-act="rv">Оставить отзыв о ферме</button>';return '<h2 style="margin-top:14px">Отзыв о ферме</h2><label for="rf">Ферма</label><select id="rf">'+F.map(function(f){return '<option value="'+esc(f.id)+'">'+esc(f.name)+'</option>'}).join('')+'</select><label for="rr">Оценка</label><select id="rr"><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option></select><label for="rt">Комментарий</label><textarea id="rt" rows="2" maxlength="300"></textarea><button data-act="rsend">Отправить</button><button class="g" data-act="rcancel">Отмена</button>'}
+$('demo').hidden=remote;
+var map=L.map('map').setView([48,20],4);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{maxZoom:18,attribution:'Tiles © Esri, © OpenStreetMap contributors'}).addTo(map);
+map.on('click',function(e){if(role==='farmer'&&$('pin'))setPin(e.latlng)});
+map.on('moveend',function(){if(F.length)show()});
+$('q').oninput=show;$('pf').onchange=show;$('sf').onchange=show;
+function setPin(ll){if(pin)pin.setLatLng(ll);else pin=L.marker(ll,{draggable:true}).addTo(map);$('pin').textContent='Точка выбрана (маркер можно перетащить).'}
+
+function pop(f){return pop0(f)+extra(f)}function pop0(f){var p=(f.products||[]).map(function(x){return esc(x.n)+' — '+x.pr+' ₽/мешок'+((x.s&&x.s.length)?' ('+x.s.join(', ').toLowerCase()+')':'')}).join('<br>');return '<b>'+esc(f.name)+'</b><br>'+(p||esc(f.grows))+(f.address?'<br>📍 '+esc(f.address):'')+'<br>📞 '+esc(f.phone)+(f.email?'<br>✉️ '+esc(f.email):'')}
+function show(){
+ markers.forEach(function(m){map.removeLayer(m)});markers=[];
+ var q=$('q').value.trim().toLowerCase(),c=map.getCenter();
+ var pf=$('pf').value,sf=$('sf').value;var res=F.filter(function(f){if(q&&(f.name+' '+f.grows+' '+(f.address||'')).toLowerCase().indexOf(q)<0)return false;if(!pf&&!sf)return true;return (f.products||[]).some(function(p){return (!pf||p.n===pf)&&(!sf||!(p.s&&p.s.length)||p.s.indexOf(sf)>-1)})});
+ res.forEach(function(f){f.d=map.distance(c,[f.lat,f.lng]);f.m=L.marker([f.lat,f.lng]).addTo(map).bindPopup(pop(f));markers.push(f.m)});
+ res.sort(function(a,b){return a.d-b.d});
+ $('list').innerHTML=res.length?res.slice(0,50).map(function(f,i){return '<div class="f" data-i="'+i+'"><b>'+esc(f.name)+'</b> <span class="m">· ~'+Math.round(f.d/1000)+' км'+(rat(f).n?' · ⭐ '+rat(f).avg:'')+'</span><div>'+esc(f.grows)+'</div></div>'}).join(''):'Ферм пока нет.';
+ $('list').onclick=function(e){var el=e.target.closest('.f');if(!el)return;var f=res[+el.dataset.i];map.setView([f.lat,f.lng],12);f.m.openPopup()}}
+
+function refresh(){return Promise.all([dbGet('farms'),dbGet('purchases'),dbGet('orders'),dbGet('reviews')]).then(function(r){F=r[0];P=r[1];O=r[2];R=r[3];fillPf();show();render()})}
+function route(){$('gate').hidden=!!role;$('app').hidden=!role;$('sw').hidden=!role;$('who').textContent=role==='farmer'?'Фермер':role==='buyer'?'Покупатель':'';if(role){map.invalidateSize();refresh()}}
+
+function summ(os){var g={},bs={},kg=0;os.forEach(function(o){var k=o.farm+'|'+o.product;g[k]=g[k]||{farm:o.farm,product:o.product,qty:0,sum:0};g[k].qty+=o.qty;g[k].sum+=o.qty*o.price;kg+=o.qty*BAG;bs[o.buyer]=1});
+ return {rows:Object.keys(g).map(function(k){return g[k]}),kg:kg,n:Object.keys(bs).length,trucks:Math.ceil(kg/KAMAZ)}}
+function sumHtml(s){return s.rows.map(function(r){return '<div class="r"><span>'+esc(r.product)+' <span class="m">('+esc(r.farm)+')</span></span><b>'+r.qty+' меш. · '+r.sum+' ₽</b></div>'}).join('')+'<div class="m" style="margin-top:6px">Участников: '+s.n+' · всего '+s.kg+' кг · ≈ '+s.trucks+' КАМАЗ (по 10 т)</div>'}
+
+function buyerHtml(){
+ if(!me)return '<h2>Добро пожаловать</h2><label for="bn">Ваше имя</label><input id="bn" maxlength="40"><label for="bp">Ваш населённый пункт</label><input id="bp" maxlength="60" placeholder="Например, Осиновка"><button data-act="bme">Продолжить</button>';
+ var pu=P.filter(function(p){return p.place_key===pk(me.place)})[0];
+ var h='<div class="top"><h2 style="margin:0">'+esc(me.name)+' · '+esc(me.place)+'</h2><button class="g" data-act="chg">Изменить</button></div>';
+ if(!pu)return h+'<p class="m">В вашем населённом пункте пока нет закупки.</p><button data-act="prop">Предложить закупку в моём населённом пункте</button>';
+ var os=O.filter(function(o){return String(o.purchase_id)===String(pu.id)});
+ h+='<div class="box"><b>Закупка в «'+esc(pu.place)+'» открыта</b>'+(os.length?sumHtml(summ(os)):'<div class="m">Заказов пока нет, станьте первым.</div>')+'</div>';
+ var fs=F.filter(function(f){return (f.products||[]).length});
+ if(!joining)return h+'<button data-act="join">Участвовать в закупке</button>';
+ if(!fs.length)return h+'<p class="m">Пока нет ферм с продуктами.</p>';
+ return h+'<label for="fs">Ферма</label><select id="fs">'+fs.map(function(f){return '<option value="'+esc(f.id)+'">'+esc(f.name)+'</option>'}).join('')+'</select><label for="ps">Продукт (мешок '+BAG+' кг)</label><select id="ps"></select><label for="qt">Сколько мешков</label><input id="qt" type="number" min="1" max="50" value="1"><button data-act="add" data-pu="'+esc(pu.id)+'">Добавить в заказ</button><button class="g" data-act="cancel">Отмена</button>'}
+function fillProducts(){var f=F.filter(function(x){return String(x.id)===$('fs').value})[0];$('ps').innerHTML=((f&&f.products)||[]).map(function(p,i){return '<option value="'+i+'">'+esc(p.n)+' — '+p.pr+' ₽</option>'}).join('')}
+
+function farmerHtml(){
+ var u=user();
+ if(!u)return '<h2>Вход для фермера</h2><label for="em">Эл. почта</label><input id="em" type="email" placeholder="you@example.com"><button data-act="login">'+(remote?'Прислать ссылку для входа':'Войти (демо)')+'</button><div id="msg" class="m"></div>';
+ var mine=F.filter(function(f){return String(f.owner)===String(u.id)});
+ var h='<div class="top"><span class="m">'+esc(u.email)+'</span><button class="g" data-act="logout">Выйти</button></div>';
+ if(!mine.length)return h+'<h2>Зарегистрируйте ферму</h2><label for="n">Название хозяйства *</label><input id="n" maxlength="80"><label for="g">Продукты, цена за мешок '+BAG+' кг (₽) и сезон (необязательно) *</label><textarea id="g" rows="4" placeholder="Картофель 450 осень&#10;Томаты 600 лето"></textarea><label for="a">Адрес</label><input id="a" maxlength="160"><button class="g" data-act="geo">Найти на карте по адресу</button><label for="p">Телефон / мессенджер *</label><input id="p" maxlength="60"><label for="e">Эл. почта для покупателей</label><input id="e" maxlength="80"><p class="m" id="pin">Нажмите на карте место фермы или найдите по адресу.</p><label style="display:flex;gap:8px;color:var(--tx)"><input type="checkbox" id="ok" style="width:auto">Согласен(на) на публикацию этих данных для всех.</label><button data-act="save">Добавить на карту</button><div id="msg"></div>';
+ var ids=mine.map(function(f){return String(f.id)}),os=O.filter(function(o){return ids.indexOf(String(o.farm_id))>-1});
+ h+='<h2>'+esc(mine[0].name)+'</h2>'+photoHtml(mine[0])+'<h2>Заказы</h2>';
+ if(!os.length)return h+'<p class="m">Заказов пока нет.</p>';
+ var by={};os.forEach(function(o){(by[o.purchase_id]=by[o.purchase_id]||[]).push(o)});
+ Object.keys(by).forEach(function(k){var pu=P.filter(function(p){return String(p.id)===k})[0];h+='<div class="box"><b>'+esc(pu?pu.place:'Закупка')+'</b>'+sumHtml(summ(by[k]))+'<div class="m">Заказчики: '+esc(by[k].map(function(o){return o.buyer+' ('+o.qty+')'}).join(', '))+'</div></div>'});
+ var all=summ(os);return h+'<p class="m" style="margin-top:10px">Итого по всем закупкам: '+all.kg+' кг ≈ '+all.trucks+' КАМАЗ</p>'}
+function render(){$('right').innerHTML=role==='buyer'?buyerHtml()+(me?revHtml():''):role==='farmer'?farmerHtml():'';if($('fs'))fillProducts()}
+
+function msg(t){if($('msg'))$('msg').textContent=t}
+document.addEventListener('change',function(e){if(e.target.id==='fs')fillProducts()});
+document.addEventListener('click',function(e){
+ var b=e.target.closest('button');if(!b)return;
+ if(b.dataset.role){role=b.dataset.role;ls('role',role);route();return}
+ if(b.id==='sw'){role=null;ls('role',null);joining=false;route();return}
+ var a=b.dataset.act;if(!a)return;
+ if(a==='bme'){var n=$('bn').value.trim(),p=$('bp').value.trim();if(!n||!p)return;me={name:n,place:p};ls('me',me);render()}
+ else if(a==='chg'){me=null;ls('me',null);joining=false;render()}
+ else if(a==='prop'){dbAdd('purchases',{place:me.place,place_key:pk(me.place),creator:me.name}).then(refresh)}
+ else if(a==='join'){joining=true;render()}
+ else if(a==='cancel'){joining=false;render()}
+ else if(a==='add'){var f=F.filter(function(x){return String(x.id)===$('fs').value})[0],pr=f&&f.products[+$('ps').value],q=Math.max(1,Math.min(50,parseInt($('qt').value)||1));if(!pr)return;
+  dbAdd('orders',{purchase_id:b.dataset.pu,buyer:me.name,farm_id:f.id,farm:f.name,product:pr.n,qty:q,price:pr.pr}).then(function(){joining=false;return refresh()})}
+ else if(a==='login'){var em=$('em').value.trim();if(!em)return;
+  if(remote)fetch(SB_URL+'/auth/v1/otp',{method:'POST',headers:{apikey:SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:em,create_user:true})}).then(function(r){msg(r.ok?'Ссылка отправлена на почту. Откройте её с этого же сайта.':'Не удалось отправить ссылку.')}).catch(function(){msg('Нет связи.')});
+  else{demoUser={id:em,email:em};ls('demo',demoUser);render()}}
+ else if(a==='logout'){tok=null;demoUser=null;ls('tok',null);ls('demo',null);render()}
+ else if(a==='geo'){var ad=$('a').value.trim();if(!ad)return;
+  fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='+encodeURIComponent(ad)).then(function(r){return r.json()}).then(function(d){if(!d.length){msg('Адрес не найден, поставьте точку на карте.');return}var ll=[+d[0].lat,+d[0].lon];map.setView(ll,13);setPin(ll)}).catch(function(){msg('Поиск адреса недоступен.')})}
+ else if(a==='rv'){reviewing=true;render()}
+ else if(a==='rcancel'){reviewing=false;render()}
+ else if(a==='rsend'){var fid=$('rf').value;if(!fid)return;dbAdd('reviews',{farm_id:fid,author:me.name,rating:+$('rr').value,text:$('rt').value.trim()}).then(function(){reviewing=false;return refresh()})}
+ else if(a==='ph'){var fl=$('pfile').files[0],mf=F.filter(function(x){return String(x.owner)===String(user().id)})[0];if(!fl||!mf){msg('Выберите фото.');return}
+  shrink(fl).then(function(d){if(!remote)return d;var path=mf.owner+'/'+Date.now()+'.jpg';return fetch(d).then(function(r){return r.blob()}).then(function(bl){return fetch(SB_URL+'/storage/v1/object/farm-photos/'+path,{method:'POST',headers:{apikey:SB_KEY,Authorization:'Bearer '+tok.t,'Content-Type':'image/jpeg'},body:bl})}).then(function(r){if(!r.ok)throw 0;return SB_URL+'/storage/v1/object/public/farm-photos/'+path})}).then(function(u){return dbPatch('farms',mf.id,{photos:(mf.photos||[]).concat([{u:u,c:$('pc').value}])})}).then(refresh).catch(function(){msg('Не удалось загрузить фото.')})}
+ else if(a==='save'){
+  var pr=[];$('g').value.split('\n').forEach(function(l){var m=l.trim().match(/^(.+?)[\s:—-]+(\d+)\s*(?:₽|р|руб)?\.?\s*(.*)$/i);if(m){var t=m[3].toLowerCase();pr.push({n:m[1].trim(),pr:+m[2],s:SEAS.filter(function(x){return t.indexOf(x.toLowerCase().slice(0,3))>-1})})}});
+  var f={name:$('n').value.trim(),products:pr,grows:pr.map(function(x){return x.n}).join(', '),address:$('a').value.trim(),phone:$('p').value.trim(),email:$('e').value.trim()};
+  if(!f.name||!f.phone||!pr.length){msg('Нужны название, контакт и продукты в формате «Картофель 450».');return}
+  if(!pin){msg('Отметьте ферму на карте.');return}
+  if(!$('ok').checked){msg('Нужно согласие на публикацию.');return}
+  var ll=pin.getLatLng();f.lat=ll.lat;f.lng=ll.lng;if(!remote)f.owner=user().id;
+  dbAdd('farms',f).then(function(){map.removeLayer(pin);pin=null;return refresh()}).catch(function(){msg('Не удалось сохранить. Проверьте вход.')})}
+});
+route();
+</script>
+</body>
+</html>
